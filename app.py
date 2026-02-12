@@ -1,0 +1,201 @@
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi.responses import StreamingResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from starlette.requests import Request
+
+from rembg import remove, new_session
+from PIL import Image, ImageFilter
+
+import io
+import os
+import numpy as np
+from scipy.ndimage import gaussian_filter, median_filter, distance_transform_edt
+
+app = FastAPI(title="Quitar Fondo", version="1.0")
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+templates = Jinja2Templates(directory=os.path.join(BASE_DIR, "templates"))
+app.mount("/static", StaticFiles(directory=os.path.join(BASE_DIR, "static")), name="static")
+
+SESSION_PRODUCTO = new_session("u2net")
+SESSION_CARNET = new_session("u2net_human_seg")
+
+SESSIONS = {
+    "producto": SESSION_PRODUCTO,
+    "carnet": SESSION_CARNET
+}
+
+MAX_PIXELS = 20_000_000  
+
+
+def aplicar_fondo_blanco(img_rgba: Image.Image) -> Image.Image:
+    """Aplica fondo blanco (#FFFFFF) a imagen RGBA"""
+    if img_rgba.mode != "RGBA":
+        img_rgba = img_rgba.convert("RGBA")
+    fondo = Image.new("RGBA", img_rgba.size, (255, 255, 255, 255))
+    return Image.alpha_composite(fondo, img_rgba)
+
+
+def validar_imagen(img: Image.Image):
+    if img.width * img.height > MAX_PIXELS:
+        raise HTTPException(413, "Imagen demasiado grande")
+
+
+def hacer_crop_carnet(img: Image.Image) -> Image.Image:
+    """
+    Realiza crop inteligente para carnet (rostro + hombros)
+    Mantiene proporción 200x300 (2:3 = 0.667)
+    """
+    img_width, img_height = img.size
+    
+    target_ratio = 200 / 300  # 0.667
+    
+    crop_height = int(img_width / target_ratio)
+    
+    if crop_height > img_height:
+        crop_height = img_height
+    
+    cropped = img.crop((0, 0, img_width, crop_height))
+    print(f"Carnet crop: {img_width}x{crop_height} (original: {img_width}x{img_height})")
+    
+    return cropped
+
+
+def redimensionar_imagen(img: Image.Image, width: int, height: int) -> Image.Image:
+    """
+    Redimensiona la imagen exactamente al tamaño solicitado, SIN centrar en un canvas ni agregar bordes.
+    """
+    if width == 300 and height == 300:
+        ratio = min(width / img.width, height / img.height)
+        new_width = int(img.width * ratio)
+        new_height = int(img.height * ratio)
+        img_resized = img.resize((new_width, new_height), Image.Resampling.LANCZOS)
+        if img.mode == "RGBA":
+            canvas = Image.new("RGBA", (width, height), (255, 255, 255, 0))
+            x = (width - new_width) // 2
+            y = (height - new_height) // 2
+            canvas.paste(img_resized, (x, y), img_resized)
+        else:
+            canvas = Image.new("RGB", (width, height), (255, 255, 255))
+            x = (width - new_width) // 2
+            y = (height - new_height) // 2
+            canvas.paste(img_resized, (x, y))
+        return canvas
+    img_resized = img.resize((width, height), Image.Resampling.LANCZOS)
+    return img_resized
+
+
+@app.get("/", response_class=HTMLResponse)
+def home(request: Request):
+    return templates.TemplateResponse("index.html", {"request": request})
+
+
+def quitar_fondo(img: Image.Image, tipo: str) -> Image.Image:
+    """Elimina fondo usando rembg con configuración según tipo de imagen"""
+    session = SESSIONS.get(tipo)
+
+    if not session:
+        raise HTTPException(400, "tipoImagen inválido")
+
+    img = img.filter(ImageFilter.SHARPEN)
+
+    if tipo == "carnet":
+        fg, bg, erode = 235, 5, 2
+    else:
+        fg, bg, erode = 245, 5, 2
+
+    out = remove(
+        img,
+        session=session,
+        alpha_matting=True,
+        alpha_matting_foreground_threshold=fg,
+        alpha_matting_background_threshold=bg,
+        alpha_matting_erode_size=erode
+    )
+
+    arr = np.asarray(out, dtype=np.float32) / 255.0
+    rgb = arr[:, :, :3]
+    alpha = arr[:, :, 3]
+
+    alpha = median_filter(alpha, 3)
+    dist = distance_transform_edt(alpha > 0.6)
+    alpha = np.where(dist < 10, gaussian_filter(alpha, 1.2), gaussian_filter(alpha, 0.4))
+    alpha = np.clip(alpha, 0, 1)
+    alpha = np.power(alpha, 1.15)
+    alpha = (alpha > 0.05) * alpha
+    alpha[alpha < 0.08] = 0
+
+    rgba = np.dstack([
+        (rgb * 255).astype(np.uint8),
+        (alpha * 255).astype(np.uint8)
+    ])
+
+    return Image.fromarray(rgba, "RGBA")
+
+
+@app.post("/quitar_fondo/")
+async def quitar_fondo_endpoint(
+    files: list[UploadFile] = File(...),
+    formato: str = Form("PNG"),
+    tipoImagen: str = Form("producto"),
+    width: str = Form("300"),
+    height: str = Form("300")
+):
+    """Endpoint principal: recibe imagen, quita fondo, redimensiona y retorna"""
+    
+    try:
+        width = int(width)
+        height = int(height)
+    except (ValueError, TypeError):
+        width = 300
+        height = 300
+
+    if width == 200 and height == 300 and tipoImagen != "carnet":
+        tipoImagen = "carnet"
+    
+    print(f"\n{'='*60}")
+    print(f"[ENDPOINT] Parámetros recibidos:")
+    print(f"  FILES: {len(files)}")
+    print(f"  FORMATO: '{formato}' (tipo: {type(formato).__name__})")
+    print(f"  TIPOIMAGEN: '{tipoImagen}' (tipo: {type(tipoImagen).__name__})")
+    print(f"  WIDTH: {width}")
+    print(f"  HEIGHT: {height}")
+    print(f"{'='*60}\n")
+
+    if not files:
+        raise HTTPException(400, "No se envió imagen")
+
+    formato = formato.upper()
+    if formato not in ("PNG", "JPG"):
+        raise HTTPException(400, "Formato no soportado")
+
+    file = files[0]
+
+    with Image.open(io.BytesIO(await file.read())) as img:
+        img = img.convert("RGB")
+        validar_imagen(img)
+
+        result = quitar_fondo(img, tipoImagen)
+        
+        if tipoImagen == "carnet":
+            result = hacer_crop_carnet(result)
+        
+        if formato == "JPG":
+            result = aplicar_fondo_blanco(result)
+            result = result.convert("RGB")
+        
+        result = redimensionar_imagen(result, width, height)
+
+        buf = io.BytesIO()
+        if formato == "JPG":
+            result.save(buf, "JPEG", quality=95)
+            media = "image/jpeg"
+            print(f"[SAVE] JPG: {width}x{height} con fondo blanco")
+        else:
+            result.save(buf, "PNG")
+            media = "image/png"
+            print(f"[SAVE] PNG: {width}x{height} con transparencia")
+
+        buf.seek(0)
+        return StreamingResponse(buf, media_type=media)

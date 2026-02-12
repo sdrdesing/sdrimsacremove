@@ -1,0 +1,9 @@
+﻿version: "3.9"
+
+services:
+  app:
+    build: .
+    container_name: quitar_fondo_app
+    ports:
+      - "8000:8000"
+    restart: always

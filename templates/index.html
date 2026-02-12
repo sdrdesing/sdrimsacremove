@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Quitar fondo</title>
+<link rel="stylesheet" href="/static/styles.css">
+
+<style>
+.file-input-wrapper {
+    border: 2px dashed #ccc;
+    border-radius: 12px;
+    padding: 30px;
+    text-align: center;
+    cursor: pointer;
+    background: #fafafa;
+    transition: 0.2s ease;
+}
+
+.file-input-wrapper:hover {
+    background: #f5f5f5;
+}
+
+.file-input-wrapper.dragover {
+    border-color: #6c63ff;
+    background: #f0f0ff;
+}
+
+.file-input-wrapper label {
+    cursor: pointer;
+    display: block;
+}
+
+.file-input-wrapper span {
+    font-size: 0.85em;
+    color: #dbd3d3;
+}
+
+.form-row {
+    display: flex;
+    gap: 10px;
+    margin-bottom: 15px;
+}
+
+.form-row input {
+    flex: 1;
+    padding: 10px;
+    border: 1px solid #ddd;
+    border-radius: 8px;
+    font-size: 14px;
+}
+
+.search-section {
+    background: #f9f9f9;
+    padding: 20px;
+    border-radius: 12px;
+    margin-bottom: 30px;
+    border: 1px solid #e0e0e0;
+}
+
+.search-section h3 {
+    margin-top: 0;
+    color: #333;
+}
+
+.search-section input {
+    width: 100%;
+    padding: 12px;
+    border: 1px solid #ddd;
+    border-radius: 8px;
+    font-size: 14px;
+    margin-bottom: 10px;
+}
+
+.search-section button {
+    width: 100%;
+    padding: 12px;
+    background: #6c63ff;
+    color: white;
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+    font-weight: bold;
+}
+
+.search-section button:hover {
+    background: #5a52d5;
+}
+
+.search-results {
+    margin-top: 15px;
+    max-height: 400px;
+    overflow-y: auto;
+}
+
+.result-item {
+    background: white;
+    padding: 12px;
+    margin-bottom: 10px;
+    border: 1px solid #ddd;
+    border-radius: 8px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.result-info {
+    flex: 1;
+}
+
+.result-info strong {
+    display: block;
+    color: #333;
+}
+
+.result-info small {
+    color: #999;
+    font-size: 12px;
+}
+
+.result-actions {
+    display: flex;
+    gap: 8px;
+}
+
+.result-actions button {
+    padding: 8px 12px;
+    background: #6c63ff;
+    color: white;
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+.result-actions button:hover {
+    background: #5a52d5;
+}
+
+.result-actions button.btn-delete {
+    background: #ef4444;
+}
+
+.result-actions button.btn-delete:hover {
+    background: #dc2626;
+}
+</style>
+</head>
+
+<body>
+
+<div id="mainWrapper">
+
+
+
+<form enctype="multipart/form-data" id="uploadForm">
+    <h2>✨ Quitar fondo</h2>
+
+   <div class="file-input-wrapper" id="dropZone">
+    <label for="fileInput">
+        Seleccionar imagen<br>
+        <span>o arrástrala aquí</span>
+    </label>
+
+    <input
+        id="fileInput"
+        type="file"
+        accept="image/*"
+        hidden
+    >
+</div>
+
+
+
+    <select id="formatSelect">
+        <option value="PNG">PNG (Transparente)</option>
+        <option value="JPG">JPG (Fondo blanco)</option>
+    </select>
+
+    <select id="tipoSelect">
+        <option value="producto">Producto (300x300)</option>
+        <option value="carnet">Carnet / Pasaporte (200x300)</option>
+    </select>
+
+    <button type="submit" id="submitBtn">Quitar Fondo</button>
+    <button type="button" id="resetBtn">Limpiar</button>
+</form>
+
+<div id="previewPlaceholder">
+    <p>Tus imágenes procesadas<br>aparecerán aquí</p>
+</div>
+
+<div id="previewContainer">
+    <div class="preview-box">
+        <h3>📥 Antes</h3>
+        <img id="beforeImage">
+    </div>
+
+    <div class="preview-box">
+        <h3>✨ Después</h3>
+        <img id="afterImage">
+        <button id="downloadBtn">⬇️ Descargar</button>
+    </div>
+</div>
+
+</div>
+
+<script defer src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+
+<script>
+document.addEventListener('DOMContentLoaded', async () => {
+
+const form = document.getElementById('uploadForm');
+const submitBtn = document.getElementById('submitBtn');
+const resetBtn = document.getElementById('resetBtn');
+const fileInput = document.getElementById('fileInput');
+const beforeImage = document.getElementById('beforeImage');
+const afterImage = document.getElementById('afterImage');
+const downloadBtn = document.getElementById('downloadBtn');
+const previewContainer = document.getElementById('previewContainer');
+const previewPlaceholder = document.getElementById('previewPlaceholder');
+const tipoSelect = document.getElementById('tipoSelect');
+const formatSelect = document.getElementById('formatSelect');
+
+let processedBlob = null;
+
+try {
+    await faceapi.nets.tinyFaceDetector.loadFromUri(
+        'https://justadudewhohacks.github.io/face-api.js/models'
+    );
+    console.log('Face API cargada correctamente');
+} catch (e) {
+    alert('Error cargando face-api');
+    console.error(e);
+    return; 
+}
+
+async function detectarRostro(img) {
+    return await faceapi.detectAllFaces(
+        img,
+        new faceapi.TinyFaceDetectorOptions()
+    );
+}
+
+function recortarRostroTorso(img, box) {
+    const aspectRatio = 3 / 4;
+    const faceHeightRatio = 0.55;
+
+    const cropHeight = box.height / faceHeightRatio;
+    const cropWidth = cropHeight * aspectRatio;
+
+    let cropX = box.x + box.width / 2 - cropWidth / 2;
+    let cropY = box.y - box.height * 0.35;
+
+    cropX = Math.max(0, Math.min(img.width - cropWidth, cropX));
+    cropY = Math.max(0, Math.min(img.height - cropHeight, cropY));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = cropWidth;
+    canvas.height = cropHeight;
+
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, cropX, cropY, cropWidth, cropHeight, 0, 0, cropWidth, cropHeight);
+
+    return canvas;
+}
+
+fileInput.addEventListener('change', async () => {
+    if (!fileInput.files.length) return;
+
+    const tipo = tipoSelect.value;
+    const img = new Image();
+    img.src = URL.createObjectURL(fileInput.files[0]);
+    await img.decode();
+
+    if (tipo === 'carnet') {
+        const detections = await detectarRostro(img);
+        if (!detections.length) return alert('No se detectó rostro');
+        beforeImage.src = recortarRostroTorso(img, detections[0].box).toDataURL();
+    } else {
+        beforeImage.src = img.src;
+    }
+
+    previewPlaceholder.classList.add('hidden');
+    previewContainer.classList.add('active');
+    downloadBtn.style.display = 'none';
+});
+
+form.addEventListener('submit', async e => {
+    e.preventDefault();
+    if (!fileInput.files.length) return;
+
+    submitBtn.textContent = 'Procesando...';
+
+    try {
+        const tipo = tipoSelect.value;
+
+        const img = new Image();
+        img.src = URL.createObjectURL(fileInput.files[0]);
+        await img.decode();
+
+        let sourceCanvas;
+
+        if (tipo === 'carnet') {
+            const detections = await detectarRostro(img);
+            if (!detections.length) {
+                alert('No se detectó rostro');
+                return;
+            }
+            sourceCanvas = recortarRostroTorso(img, detections[0].box);
+        } else {
+            sourceCanvas = document.createElement('canvas');
+            sourceCanvas.width = img.width;
+            sourceCanvas.height = img.height;
+            sourceCanvas.getContext('2d').drawImage(img, 0, 0);
+        }
+
+        const enhancedCanvas = document.createElement('canvas');
+        enhancedCanvas.width = sourceCanvas.width;
+        enhancedCanvas.height = sourceCanvas.height;
+
+        const ectx = enhancedCanvas.getContext('2d');
+        ectx.filter = 'contrast(120%) saturate(110%)';
+        ectx.drawImage(sourceCanvas, 0, 0);
+
+        const pngBlob = await new Promise(r =>
+            enhancedCanvas.toBlob(r, 'image/png')
+        );
+
+        const formData = new FormData();
+        formData.append('files', pngBlob);
+        formData.append('tipoImagen', tipo);
+        formData.append('tipoFondo', 'transparente');
+        formData.append('formato', formatSelect.value);
+
+        const response = await fetch('/quitar_fondo/', {
+            method: 'POST',
+            body: formData
+        });
+
+        if (!response.ok) {
+            alert('Error del servidor');
+            return;
+        }
+
+        const backendBlob = await response.blob();
+
+        if (formatSelect.value === 'PNG') {
+            processedBlob = backendBlob;
+        } else {
+            const imgResult = new Image();
+            imgResult.src = URL.createObjectURL(backendBlob);
+            await imgResult.decode();
+
+            const canvas = document.createElement('canvas');
+            canvas.width = imgResult.width;
+            canvas.height = imgResult.height;
+
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(imgResult, 0, 0);
+
+            processedBlob = await new Promise(r =>
+                canvas.toBlob(r, 'image/jpeg', 1)
+            );
+        }
+
+        afterImage.src = URL.createObjectURL(processedBlob);
+        downloadBtn.style.display = 'block';
+
+    } catch (err) {
+        alert('Ocurrió un error');
+        console.error(err);
+    } finally {
+        submitBtn.textContent = 'Quitar Fondo';
+    }
+});
+
+
+downloadBtn.addEventListener('click', async () => {
+    if (!processedBlob) return;
+
+    const img = new Image();
+    img.src = URL.createObjectURL(processedBlob);
+    await img.decode();
+
+    const tipo = tipoSelect.value;
+    const ext = formatSelect.value.toLowerCase();
+    const width = 200;
+    const height = 300;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+
+    const ctx = canvas.getContext('2d');
+
+    if (ext === 'jpg') {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+    }
+
+    const ratio = Math.min(width / img.width, height / img.height);
+    const w = img.width * ratio;
+    const h = img.height * ratio;
+
+    const x = (width - w) / 2;
+    const y = (height - h) / 2;
+
+    ctx.drawImage(img, x, y, w, h);
+
+    const finalBlob = await new Promise(r =>
+        canvas.toBlob(r, ext === 'jpg' ? 'image/jpeg' : 'image/png', 1)
+    );
+
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(finalBlob);
+    a.download = `imagen_${tipo}.${ext}`;
+    a.click();
+});
+
+resetBtn.addEventListener('click', () => {
+    fileInput.value = '';
+    beforeImage.src = '';
+    afterImage.src = '';
+    processedBlob = null;
+    previewContainer.classList.remove('active');
+    previewPlaceholder.classList.remove('hidden');
+});
+
+const dropZone = document.getElementById('dropZone');
+
+['dragenter', 'dragover', 'dragleave', 'drop'].forEach(evt => {
+    dropZone.addEventListener(evt, e => {
+        e.preventDefault();
+        e.stopPropagation();
+    });
+});
+
+['dragenter', 'dragover'].forEach(evt => {
+    dropZone.addEventListener(evt, () => {
+        dropZone.classList.add('dragover');
+    });
+});
+
+['dragleave', 'drop'].forEach(evt => {
+    dropZone.addEventListener(evt, () => {
+        dropZone.classList.remove('dragover');
+    });
+});
+
+dropZone.addEventListener('drop', e => {
+    const files = e.dataTransfer.files;
+    if (!files.length) return;
+
+    if (![...files].every(f => f.type.startsWith('image/'))) {
+        alert('Solo se permiten imágenes');
+        return;
+    }
+
+    fileInput.files = files;
+    fileInput.dispatchEvent(new Event('change'));
+});
+
+});
+</script>
+
+</body>     
+</html>
+

@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+python-multipart
+rembg[cpu]
+pillow
+jinja2
+aiofiles
+numpy
+scipy
