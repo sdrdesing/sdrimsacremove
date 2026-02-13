@@ -199,3 +199,103 @@ async def quitar_fondo_endpoint(
 
         buf.seek(0)
         return StreamingResponse(buf, media_type=media)
+
+
+# Nuevo endpoint /remove
+@app.post("/remove")
+async def remove_endpoint(
+    files: list[UploadFile] = File(...),
+    formato: str = Form("PNG"),
+    tipoImagen: str = Form("producto"),
+    width: str = Form("300"),
+    height: str = Form("300")
+):
+    # Mismo proceso que quitar_fondo_endpoint
+    try:
+        width = int(width)
+        height = int(height)
+    except (ValueError, TypeError):
+        width = 300
+        height = 300
+
+    if width == 200 and height == 300 and tipoImagen != "carnet":
+        tipoImagen = "carnet"
+
+    print(f"\n{'='*60}")
+    print(f"[REMOVE ENDPOINT] Parámetros recibidos:")
+    print(f"  FILES: {len(files)}")
+    print(f"  FORMATO: '{formato}' (tipo: {type(formato).__name__})")
+    print(f"  TIPOIMAGEN: '{tipoImagen}' (tipo: {type(tipoImagen).__name__})")
+    print(f"  WIDTH: {width}")
+    print(f"  HEIGHT: {height}")
+    print(f"{'='*60}\n")
+
+    if not files:
+        raise HTTPException(400, "No se envió imagen")
+
+    formato = formato.upper()
+    if formato not in ("PNG", "JPG"):
+        raise HTTPException(400, "Formato no soportado")
+
+    file = files[0]
+
+    with Image.open(io.BytesIO(await file.read())) as img:
+        img = img.convert("RGB")
+        validar_imagen(img)
+
+        result = quitar_fondo(img, tipoImagen)
+
+        if tipoImagen == "carnet":
+            result = hacer_crop_carnet(result)
+
+        if formato == "JPG":
+            result = aplicar_fondo_blanco(result)
+            result = result.convert("RGB")
+
+        result = redimensionar_imagen(result, width, height)
+
+        buf = io.BytesIO()
+        if formato == "JPG":
+            result.save(buf, "JPEG", quality=95)
+            media = "image/jpeg"
+            print(f"[SAVE] JPG: {width}x{height} con fondo blanco")
+        else:
+            result.save(buf, "PNG")
+            media = "image/png"
+            print(f"[SAVE] PNG: {width}x{height} con transparencia")
+
+        buf.seek(0)
+        return StreamingResponse(buf, media_type=media)
+    
+    
+@app.post("/remove-product")
+async def remove_product_endpoint(
+    file: UploadFile = File(...)
+):
+    with Image.open(io.BytesIO(await file.read())) as img:
+        img = img.convert("RGB")
+        validar_imagen(img)
+        result = quitar_fondo(img, "producto")
+        result = redimensionar_imagen(result, 300, 300)
+        buf = io.BytesIO()
+        result.save(buf, "PNG")
+        buf.seek(0)
+        return StreamingResponse(buf, media_type="image/png")
+
+# Endpoint para quitar fondo, poner fondo blanco y tamaño carnet (200x300, JPG)
+@app.post("/remove-carnet")
+async def remove_carnet_endpoint(
+    file: UploadFile = File(...)
+):
+    with Image.open(io.BytesIO(await file.read())) as img:
+        img = img.convert("RGB")
+        validar_imagen(img)
+        result = quitar_fondo(img, "carnet")
+        result = hacer_crop_carnet(result)
+        result = aplicar_fondo_blanco(result)
+        result = result.convert("RGB")
+        result = redimensionar_imagen(result, 200, 300)
+        buf = io.BytesIO()
+        result.save(buf, "JPEG", quality=95)
+        buf.seek(0)
+        return StreamingResponse(buf, media_type="image/jpeg")
