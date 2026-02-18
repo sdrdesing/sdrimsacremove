@@ -4,5 +4,16 @@ services:
     build: .
     container_name: quitar_fondo_app
     ports:
-      - "8000:8000"
+      - "5000:5000"
     restart: always
+
+  nginx:
+    image: nginx:latest
+    container_name: quitar_fondo_nginx
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./static:/static:ro
+    depends_on:
+      - app
