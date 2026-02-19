@@ -1,3 +1,4 @@
+import asyncio
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.responses import StreamingResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -21,12 +22,16 @@ app.mount("/static", StaticFiles(directory=os.path.join(BASE_DIR, "static")), na
 SESSION_PRODUCTO = new_session("u2net")
 SESSION_CARNET = new_session("u2net_human_seg")
 
+SEM = asyncio.Semaphore(2)
+
 SESSIONS = {
     "producto": SESSION_PRODUCTO,
     "carnet": SESSION_CARNET
 }
 
 MAX_PIXELS = 20_000_000  
+MAX_SIDE_PRODUCTO = 1024
+MAX_SIDE_CARNET = 1024
 
 
 def aplicar_fondo_blanco(img_rgba: Image.Image) -> Image.Image:
@@ -37,9 +42,30 @@ def aplicar_fondo_blanco(img_rgba: Image.Image) -> Image.Image:
     return Image.alpha_composite(fondo, img_rgba)
 
 
+""" def validar_imagen(img: Image.Image):
+    if img.width * img.height > MAX_PIXELS:
+        raise HTTPException(413, "Imagen demasiado grande") """
+    
 def validar_imagen(img: Image.Image):
     if img.width * img.height > MAX_PIXELS:
-        raise HTTPException(413, "Imagen demasiado grande")
+        raise HTTPException(413, "Imagen demasiado grande (demasiados píxeles)")
+    
+def preprocesar(img: Image.Image, tipo: str) -> Image.Image:
+    # Corrige rotación EXIF (celulares)
+    img = ImageOps.exif_transpose(img)
+
+    if img.mode != "RGB":
+        img = img.convert("RGB")
+
+    max_side = MAX_SIDE_CARNET if tipo == "carnet" else MAX_SIDE_PRODUCTO
+    w, h = img.size
+    m = max(w, h)
+
+    if m > max_side:
+        scale = max_side / float(m)
+        img = img.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
+
+    return img
 
 
 def hacer_crop_carnet(img: Image.Image) -> Image.Image:
@@ -48,17 +74,15 @@ def hacer_crop_carnet(img: Image.Image) -> Image.Image:
     Mantiene proporción 200x300 (2:3 = 0.667)
     """
     img_width, img_height = img.size
-    
     target_ratio = 200 / 300  # 0.667
-    
     crop_height = int(img_width / target_ratio)
-    
     if crop_height > img_height:
         crop_height = img_height
-    
-    cropped = img.crop((0, 0, img_width, crop_height))
-    print(f"Carnet crop: {img_width}x{crop_height} (original: {img_width}x{img_height})")
-    
+    # Centrar el recorte verticalmente
+    top = (img_height - crop_height) // 2
+    bottom = top + crop_height
+    cropped = img.crop((0, top, img_width, bottom))
+    print(f"Carnet crop centrado: {img_width}x{crop_height} (top: {top}, bottom: {bottom}) (original: {img_width}x{img_height})")
     return cropped
 
 
@@ -172,33 +196,43 @@ async def quitar_fondo_endpoint(
 
     file = files[0]
 
-    with Image.open(io.BytesIO(await file.read())) as img:
-        img = img.convert("RGB")
-        validar_imagen(img)
-
-        result = quitar_fondo(img, tipoImagen)
-        
-        if tipoImagen == "carnet":
-            result = hacer_crop_carnet(result)
-        
-        if formato == "JPG":
-            result = aplicar_fondo_blanco(result)
-            result = result.convert("RGB")
-        
-        result = redimensionar_imagen(result, width, height)
-
-        buf = io.BytesIO()
-        if formato == "JPG":
-            result.save(buf, "JPEG", quality=95)
-            media = "image/jpeg"
-            print(f"[SAVE] JPG: {width}x{height} con fondo blanco")
-        else:
-            result.save(buf, "PNG")
-            media = "image/png"
-            print(f"[SAVE] PNG: {width}x{height} con transparencia")
-
-        buf.seek(0)
+    results = []
+    async with SEM:
+        for file in files:
+            with Image.open(io.BytesIO(await file.read())) as img:
+                img = preprocesar(img, tipoImagen)  # Reducción de tamaño ANTES de procesar
+                validar_imagen(img)
+                result = quitar_fondo(img, tipoImagen)
+                if tipoImagen == "carnet":
+                    result = hacer_crop_carnet(result)
+                if formato == "JPG":
+                    result = aplicar_fondo_blanco(result)
+                    result = result.convert("RGB")
+                result = redimensionar_imagen(result, width, height)
+                buf = io.BytesIO()
+                if formato == "JPG":
+                    result.save(buf, "JPEG", quality=95)
+                    media = "image/jpeg"
+                    print(f"[SAVE] JPG: {width}x{height} con fondo blanco")
+                else:
+                    result.save(buf, "PNG")
+                    media = "image/png"
+                    print(f"[SAVE] PNG: {width}x{height} con transparencia")
+                buf.seek(0)
+                results.append((buf, media))
+    # Si solo una imagen, responde directo; si varias, responde como zip
+    if len(results) == 1:
+        buf, media = results[0]
         return StreamingResponse(buf, media_type=media)
+    else:
+        import zipfile
+        zip_buf = io.BytesIO()
+        with zipfile.ZipFile(zip_buf, "w") as zf:
+            for idx, (buf, media) in enumerate(results):
+                ext = ".jpg" if media == "image/jpeg" else ".png"
+                zf.writestr(f"output_{idx+1}{ext}", buf.getvalue())
+        zip_buf.seek(0)
+        return StreamingResponse(zip_buf, media_type="application/zip")
 
 
 # Nuevo endpoint /remove
