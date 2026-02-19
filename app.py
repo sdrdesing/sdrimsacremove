@@ -78,7 +78,7 @@ def hacer_crop_carnet(img: Image.Image) -> Image.Image:
     crop_height = int(img_width / target_ratio)
     if crop_height > img_height:
         crop_height = img_height
-    # Recorte desde la parte superior (no centrado)
+    # Recorte desde la parte superior, siempre dejando fuera la parte inferior sobrante
     top = 0
     bottom = crop_height
     cropped = img.crop((0, top, img_width, bottom))
@@ -200,11 +200,13 @@ async def quitar_fondo_endpoint(
     async with SEM:
         for file in files:
             with Image.open(io.BytesIO(await file.read())) as img:
-                img = preprocesar(img, tipoImagen)
-                validar_imagen(img)
-                # Recortar ANTES de quitar fondo para optimizar
+                # Reducir resolución ANTES de cualquier otro proceso
                 if tipoImagen == "carnet":
+                    img = preprocesar(img, tipoImagen)
                     img = hacer_crop_carnet(img)
+                else:
+                    img = preprocesar(img, tipoImagen)
+                validar_imagen(img)
                 result = quitar_fondo(img, tipoImagen)
                 if formato == "JPG":
                     result = aplicar_fondo_blanco(result)
