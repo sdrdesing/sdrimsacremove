@@ -6,7 +6,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.requests import Request
 
 from rembg import remove, new_session
-from PIL import Image, ImageFilter
+from PIL import Image, ImageFilter, ImageOps
 
 import io
 import os
@@ -78,11 +78,11 @@ def hacer_crop_carnet(img: Image.Image) -> Image.Image:
     crop_height = int(img_width / target_ratio)
     if crop_height > img_height:
         crop_height = img_height
-    # Centrar el recorte verticalmente
-    top = (img_height - crop_height) // 2
-    bottom = top + crop_height
+    # Recorte desde la parte superior (no centrado)
+    top = 0
+    bottom = crop_height
     cropped = img.crop((0, top, img_width, bottom))
-    print(f"Carnet crop centrado: {img_width}x{crop_height} (top: {top}, bottom: {bottom}) (original: {img_width}x{img_height})")
+    print(f"Carnet crop superior: {img_width}x{crop_height} (top: {top}, bottom: {bottom}) (original: {img_width}x{img_height})")
     return cropped
 
 
@@ -200,11 +200,12 @@ async def quitar_fondo_endpoint(
     async with SEM:
         for file in files:
             with Image.open(io.BytesIO(await file.read())) as img:
-                img = preprocesar(img, tipoImagen)  # Reducción de tamaño ANTES de procesar
+                img = preprocesar(img, tipoImagen)
                 validar_imagen(img)
-                result = quitar_fondo(img, tipoImagen)
+                # Recortar ANTES de quitar fondo para optimizar
                 if tipoImagen == "carnet":
-                    result = hacer_crop_carnet(result)
+                    img = hacer_crop_carnet(img)
+                result = quitar_fondo(img, tipoImagen)
                 if formato == "JPG":
                     result = aplicar_fondo_blanco(result)
                     result = result.convert("RGB")
@@ -220,7 +221,6 @@ async def quitar_fondo_endpoint(
                     print(f"[SAVE] PNG: {width}x{height} con transparencia")
                 buf.seek(0)
                 results.append((buf, media))
-    # Si solo una imagen, responde directo; si varias, responde como zip
     if len(results) == 1:
         buf, media = results[0]
         return StreamingResponse(buf, media_type=media)
